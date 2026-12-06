@@ -185,7 +185,8 @@ test("two players mine, train, build, dig and one gives up", async ({ browser })
 
 test("units react at once even when the server is slow", async ({ page }) => {
   test.skip(!!process.env.BASE_URL, "Simulated lag only exists on development servers");
-  const LAG = 250;
+  // Long enough that even a slow CI browser (a few frames a second) draws the unit moving before the server answers.
+  const LAG = 800;
   await startMatch(page, "Laggy", `/?lag=${LAG}`);
   await page.click("#add-bot");
   await page.click("#start");
@@ -208,7 +209,7 @@ test("units react at once even when the server is slow", async ({ page }) => {
           const c = (window as any).__cave;
           const u = c.units().find((u: Unit) => u.id === id);
           out.push({ t: performance.now() - start, x: u.x, y: u.y, ack: c.player().ack });
-          if (performance.now() - start < 4500) requestAnimationFrame(tick);
+          if (performance.now() - start < 5500) requestAnimationFrame(tick);
           else resolve(out);
         };
         requestAnimationFrame(tick);
@@ -222,10 +223,15 @@ test("units react at once even when the server is slow", async ({ page }) => {
   expect(clickAt, "the unit starts moving").toBeGreaterThan(0);
   expect(ackAt, "the server answers").toBeGreaterThan(0);
   // It moves visibly well before the server has even received the order.
-  expect(frames[ackAt].t - frames[clickAt].t).toBeGreaterThan(LAG * 0.6);
+  expect(frames[ackAt].t - frames[clickAt].t).toBeGreaterThan(LAG * 0.4);
   // No snapping back when the server catches up: no frame jumps more than a fraction of a cell.
+  // Between two frames the unit may cover what its speed allows in that time, plus a small correction.
   let worst = 0;
-  for (let i = 1; i < frames.length; i++) worst = Math.max(worst, Math.hypot(frames[i].x - frames[i - 1].x, frames[i].y - frames[i - 1].y));
+  for (let i = 1; i < frames.length; i++) {
+    const step = Math.hypot(frames[i].x - frames[i - 1].x, frames[i].y - frames[i - 1].y);
+    const allowed = (3.2 * (frames[i].t - frames[i - 1].t)) / 1000;
+    worst = Math.max(worst, step - allowed);
+  }
   expect(worst).toBeLessThan(0.25);
   const end = frames[frames.length - 1];
   expect(Math.hypot(end.x - target.x, end.y - target.y)).toBeLessThan(1.5);

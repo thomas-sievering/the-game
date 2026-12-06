@@ -12,6 +12,7 @@ import {
   type UnitType,
   W,
   addVision,
+  clearWalk,
   cellAt,
   inBounds,
   planPath,
@@ -45,6 +46,8 @@ interface Prediction {
   pts: number[];
   start: number;
   speed: number;
+  /** Total length of the path, in cells. */
+  length: number;
 }
 
 interface Pending {
@@ -211,7 +214,17 @@ export class World {
   /** Where to draw a unit: along its predicted path, else following the server with a little extrapolation. */
   private place(u: UnitView, ack: number, now: number, dt: number) {
     const pred = this.predictions.get(u.id);
-    if (pred && (ack >= pred.seq || now - pred.start > PREDICTION_TIMEOUT)) this.predictions.delete(u.id);
+    if (pred) {
+      // Unconfirmed: keep predicting, but not forever (a lost or refused command).
+      if (ack < pred.seq) {
+        if (now - pred.start > PREDICTION_TIMEOUT) this.predictions.delete(u.id);
+      } else if (!pred.speed || !this.serverFollows(u, pred, now)) {
+        // Confirmed, and the server has gone its own way (or the order was stop/hold): hand over smoothly.
+        this.predictions.delete(u.id);
+      }
+      // Otherwise the server walks the same path a little behind (by the network delay); keep drawing the
+      // prediction so the unit never moves backwards, until the server catches up at the end.
+    }
     let tx: number;
     let ty: number;
     let smoothing = 18;
@@ -255,12 +268,38 @@ export class World {
       const g = goal(u);
       if (!g) {
         // Stop and hold: freeze where it's drawn until the server agrees.
-        this.predictions.set(id, { seq, pts: [u.x, u.y], start: now, speed: 0 });
+        this.predictions.set(id, { seq, pts: [u.x, u.y], start: now, speed: 0, length: 0 });
         continue;
       }
-      const pts = planPath(this, u, g.isGoal, g.x, g.y, g.exact);
-      this.predictions.set(id, { seq, pts: [u.x, u.y, ...pts], start: now, speed: UNITS[u.type].speed });
+      const all = this.straighten([u.x, u.y, ...planPath(this, u, g.isGoal, g.x, g.y, g.exact)], UNITS[u.type].radius);
+      this.predictions.set(id, { seq, pts: all, start: now, speed: UNITS[u.type].speed, length: pathLength(all) });
     }
+  }
+
+  /** Skips waypoints that can be walked to directly, the way units cut corners on the server. */
+  private straighten(pts: number[], r: number) {
+    const out = [pts[0], pts[1]];
+    let i = 0;
+    while (i + 2 < pts.length) {
+      let j = pts.length - 2;
+      while (j > i + 2 && !clearWalk(this, pts[i], pts[i + 1], pts[j], pts[j + 1], r)) j -= 2;
+      out.push(pts[j], pts[j + 1]);
+      i = j;
+    }
+    return out;
+  }
+
+  /** True while the server's unit is still on the predicted path and hasn't reached where the prediction is drawn. */
+  private serverFollows(u: UnitView, pred: Prediction, now: number) {
+    const travelled = ((now - pred.start) / 1000) * pred.speed;
+    if (now - pred.start > (pred.length / Math.max(0.1, pred.speed)) * 1000 + PREDICTION_TIMEOUT) return false;
+    if (distToPath(pred.pts, u.sx, u.sy) > 0.9) return false;
+    if (travelled >= pred.length) {
+      const ex = pred.pts[pred.pts.length - 2];
+      const ey = pred.pts[pred.pts.length - 1];
+      return Math.hypot(u.sx - ex, u.sy - ey) > 0.35;
+    }
+    return true;
   }
 
   isPredicted(id: number) {
@@ -354,6 +393,28 @@ export class World {
     }
     return null;
   }
+}
+
+function pathLength(pts: number[]) {
+  let d = 0;
+  for (let i = 2; i < pts.length; i += 2) d += Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]);
+  return d;
+}
+
+/** Distance from a point to the nearest point of a polyline. */
+function distToPath(pts: number[], x: number, y: number) {
+  if (pts.length < 4) return Math.hypot(x - pts[0], y - pts[1]);
+  let best = Infinity;
+  for (let i = 2; i < pts.length; i += 2) {
+    const ax = pts[i - 2];
+    const ay = pts[i - 1];
+    const bx = pts[i];
+    const by = pts[i + 1];
+    const len2 = (bx - ax) ** 2 + (by - ay) ** 2;
+    const t = len2 ? Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / len2)) : 0;
+    best = Math.min(best, Math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay)));
+  }
+  return best;
 }
 
 /** Point at distance d along a polyline of x, y pairs. */
