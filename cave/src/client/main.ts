@@ -15,7 +15,9 @@ import {
   ORE,
   QUEUE_LIMIT,
   ROCK,
+  TECH,
   TICK_RATE,
+  type TechId,
   UNITS,
   type UnitType,
   W,
@@ -27,10 +29,17 @@ import {
   formationTargets,
   hallSpot,
   inBounds,
-  trainTicks,
+  armorOf,
+  damageOf,
+  maxHpOf,
+  queueTicks,
+  rangeOf,
+  speedOf,
+  towerDamageOf,
+  towerRangeOf,
 } from "../shared/sim";
 import { type BuildingState, CaveState, type PlayerState } from "../shared/state";
-import { isMuted, sfx, toggleMute } from "./audio";
+import { isMuted, music, sfx, toggleMute } from "./audio";
 import { COLORS, Renderer } from "./render";
 import { type UnitView, World } from "./world";
 
@@ -52,6 +61,21 @@ const ICON: Record<string, string> = {
   barracks: "⚔️",
   workshop: "⚙️",
   tower: "🗼",
+  forge: "⚒️",
+  assayer: "⚖️",
+};
+const TECH_ICON: Record<TechId, string> = {
+  weapons1: "🗡️",
+  weapons2: "⚔️",
+  armor1: "🪖",
+  armor2: "🛡️",
+  slings: "🏹",
+  hide: "🪨",
+  bolts: "💥",
+  carts: "🛒",
+  sieves: "💎",
+  picks: "🪓",
+  boots: "👢",
 };
 const ACT_LABEL = ["", "Mining", "Digging", "Fighting", "Building"];
 const ORDER_LABEL: Record<string, string> = {
@@ -158,6 +182,7 @@ function setHtml(id: string, html: string) {
 
 async function enter(join: () => Promise<Room<any, CaveState>>) {
   $("home-error").textContent = "";
+  music.start();
   localStorage.setItem("cave.name", $<HTMLInputElement>("name").value.trim());
   try {
     await rendererReady;
@@ -181,6 +206,7 @@ async function enter(join: () => Promise<Room<any, CaveState>>) {
   });
   room.onLeave(() => {
     room = null;
+    music.stop();
     show("home");
   });
 }
@@ -192,7 +218,7 @@ function send(
   cmd: Command,
   extra: {
     cost?: Cost;
-    train?: { building: number; unit: UnitType };
+    train?: { building: number; unit: string };
     site?: { type: BuildingType; x: number; y: number };
     marks?: number[];
     rally?: { buildings: number[]; x: number; y: number };
@@ -404,6 +430,28 @@ function train(unit: UnitType) {
   sfx.ack("work");
 }
 
+function research(tech: TechId) {
+  const t = TECH[tech];
+  const b = activeBuildings().find((x) => x.complete && x.type === t.building);
+  if (!b) return;
+  const mine = techOf(world.side);
+  if (mine.has(tech)) return error("Already researched");
+  if (techQueued(world.side).has(tech)) return error("Already being researched");
+  if (t.after && !mine.has(t.after)) return error(`Needs ${TECH[t.after].name} first`);
+  const queued = b.queue.length + world.pending.filter((p) => p.train?.building === b.id).length;
+  if (queued >= QUEUE_LIMIT) return error("The queue is full");
+  const problem = afford(t.cost);
+  if (problem) return error(problem);
+  send({ type: "research", buildings: [b.id], tech }, { cost: t.cost, train: { building: b.id, unit: tech } });
+  sfx.ack("work");
+}
+
+/** What cancelling a queue entry gives back, as a negative pending cost. */
+function refundOf(entry: string): Cost {
+  const cost = entry in TECH ? TECH[entry as TechId].cost : UNITS[entry as UnitType].cost;
+  return { ore: -cost.ore, crystal: -cost.crystal };
+}
+
 function rally(x: number, y: number) {
   const buildings = activeBuildings().filter((b) => BUILDINGS[b.type as BuildingType].trains.length);
   if (!buildings.length) return;
@@ -420,8 +468,7 @@ function cancel() {
   if (!b) return;
   if (!b.complete) send({ type: "cancel", buildings: [b.id] });
   else if (b.queue.length) {
-    const unit = b.queue[b.queue.length - 1] as UnitType;
-    send({ type: "cancel", buildings: [b.id] }, { cost: { ore: -UNITS[unit].cost.ore, crystal: -UNITS[unit].cost.crystal } });
+    send({ type: "cancel", buildings: [b.id] }, { cost: refundOf(b.queue[b.queue.length - 1]) });
   }
 }
 
@@ -687,10 +734,11 @@ function clickSelect(x: number, y: number, shift: boolean, ctrl: boolean) {
 // ------------------------------------------------------------------ command card
 
 interface CardButton {
+  /** Position in the 5 × 3 grid, 0 = top left. The hotkey is the key at the same place on the keyboard. */
   slot: number;
-  key: string;
   icon: string;
   name: string;
+  /** Tooltip body; the name and hotkey are added in front. */
   tip: string;
   run: () => void;
   active?: boolean;
@@ -698,12 +746,45 @@ interface CardButton {
   poor?: boolean;
 }
 
+/** Physical keys of the command grid, like SC2's grid hotkeys: Q W E R T / A S D F G / Z X C V B on QWERTY. */
+const GRID_CODES = ["KeyQ", "KeyW", "KeyE", "KeyR", "KeyT", "KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyZ", "KeyX", "KeyC", "KeyV", "KeyB"];
+/** What the grid keys are labelled on this keyboard; QWERTZ shows Y bottom left. Filled in from the browser's layout map. */
+const gridLabels = GRID_CODES.map((c) => c.slice(3));
+if (/^de|^cs|^hu|^sk|^sl|^hr|^pl/i.test(navigator.language)) gridLabels[10] = "Y";
+(navigator as any).keyboard
+  ?.getLayoutMap?.()
+  .then((map: Map<string, string>) => {
+    GRID_CODES.forEach((code, i) => {
+      const label = map.get(code);
+      if (label) gridLabels[i] = label.toUpperCase();
+    });
+    cardKey = "";
+  })
+  .catch(() => {});
+
+const slotKey = (slot: number) => gridLabels[slot] ?? "";
+
 function costHtml(cost: Cost, seconds?: number) {
   const parts = [];
   if (cost.ore) parts.push(`<span><i class="gem ore"></i>${cost.ore}</span>`);
   if (cost.crystal) parts.push(`<span><i class="gem crystal"></i>${cost.crystal}</span>`);
   if (seconds) parts.push(`<span>⏱ ${seconds}s</span>`);
   return `<div class="cost">${parts.join("")}</div>`;
+}
+
+/** Finished upgrades of a side, as the server last reported them. */
+function techOf(side: number): Set<TechId> {
+  const p = room ? [...room.state.players].find((x) => x.side === side) : undefined;
+  return new Set((p ? [...p.tech] : []) as TechId[]);
+}
+
+/** Upgrades a side is researching or has queued, including ones the server hasn't confirmed yet. */
+function techQueued(side: number): Set<string> {
+  const out = new Set<string>();
+  if (!room) return out;
+  for (const b of room.state.buildings.values()) if (b.owner === side) for (const q of b.queue) out.add(q);
+  if (side === world.side) for (const p of world.pending) if (p.train) out.add(p.train.unit);
+  return out;
 }
 
 function cardButtons(): CardButton[] {
@@ -721,10 +802,9 @@ function cardButtons(): CardButton[] {
         const locked = def.requires && !has(def.requires);
         out.push({
           slot,
-          key: def.hotkey,
           icon: ICON[type],
           name: def.name,
-          tip: `<b>${def.name}</b> (${def.hotkey})${costHtml(def.cost, def.seconds)}<div>${def.blurb}</div>${locked ? `<div class="warn">Needs a ${BUILDINGS[def.requires!].name.toLowerCase()}.</div>` : ""}`,
+          tip: `${costHtml(def.cost, def.seconds)}<div>${def.blurb}</div>${locked ? `<div class="warn">Needs a ${BUILDINGS[def.requires!].name.toLowerCase()}.</div>` : ""}`,
           run: () =>
             locked ? error(`Needs a ${BUILDINGS[def.requires!].name.toLowerCase()}`) : setMode({ kind: "build", building: type }),
           active: mode?.kind === "build" && mode.building === type,
@@ -732,41 +812,31 @@ function cardButtons(): CardButton[] {
           poor: poor(def.cost),
         });
       });
-      out.push({
-        slot: 14,
-        key: "Escape",
-        icon: "↩",
-        name: "Back",
-        tip: "<b>Back</b> (Esc)",
-        run: () => ((buildMenu = false), (cardKey = "")),
-      });
+      out.push({ slot: 14, icon: "↩", name: "Back", tip: "<div>Or Esc.</div>", run: () => ((buildMenu = false), (cardKey = "")) });
       return out;
     }
     out.push(
       {
         slot: 0,
-        key: "M",
         icon: "➜",
         name: "Move",
-        tip: "<b>Move</b> (M)<div>Walk there, ignoring enemies.</div>",
+        tip: "<div>Walk there, ignoring enemies.</div>",
         run: () => setMode({ kind: "move" }),
         active: mode?.kind === "move",
       },
-      { slot: 1, key: "S", icon: "■", name: "Stop", tip: "<b>Stop</b> (S)", run: () => simple("stop") },
+      { slot: 1, icon: "■", name: "Stop", tip: "", run: () => simple("stop") },
       {
         slot: 2,
-        key: "H",
         icon: "✋",
-        name: "Hold",
-        tip: "<b>Hold position</b> (H)<div>Stay put and only hit what comes in range.</div>",
+        name: "Hold position",
+        tip: "<div>Stay put and only hit what comes in range.</div>",
         run: () => simple("hold"),
       },
       {
-        slot: 3,
-        key: "A",
+        slot: 5,
         icon: "⚔",
         name: "Attack",
-        tip: "<b>Attack</b> (A)<div>Click ground to attack-move: walk there and fight anything met on the way. Click an enemy to attack it.</div>",
+        tip: "<div>Click ground to attack-move: walk there and fight anything met on the way. Click an enemy to attack it.</div>",
         run: () => setMode({ kind: "amove" }),
         active: mode?.kind === "amove",
       },
@@ -776,39 +846,35 @@ function cardButtons(): CardButton[] {
     if (workers) {
       out.push(
         {
-          slot: 5,
-          key: "G",
+          slot: 6,
           icon: "⛏",
           name: "Mine",
-          tip: "<b>Mine</b> (G)<div>Mine ore or crystal and carry it to the nearest hall. Right-clicking ore does the same.</div>",
+          tip: "<div>Mine ore or crystal and carry it to the nearest hall. Right-clicking ore does the same.</div>",
           run: () => setMode({ kind: "gather" }),
           active: mode?.kind === "gather",
         },
         {
-          slot: 6,
-          key: "C",
+          slot: 7,
           icon: "⤺",
-          name: "Return",
-          tip: "<b>Return cargo</b> (C)",
+          name: "Return cargo",
+          tip: "",
           run: () => send({ type: "return", units: units.map((u) => u.id), queue: shiftHeld }),
         },
         {
           slot: 10,
-          key: "B",
           icon: "🔨",
           name: "Build",
-          tip: "<b>Build</b> (B)<div>Pick a building, then click where it goes. Shift-click to place several.</div>",
+          tip: "<div>Pick a building, then click where it goes. Shift-click to place several.</div>",
           run: () => ((buildMenu = true), (cardKey = "")),
         },
       );
     }
     if (diggers) {
       out.push({
-        slot: 7,
-        key: "D",
+        slot: 8,
         icon: "⛰",
         name: "Dig",
-        tip: "<b>Dig</b> (D)<div>Drag over rock to mark it; miners and golems dig marked rock nearest first, and others can join later. Dirt is quick, grey rock slow, black bedrock never breaks. Ctrl+drag removes marks.</div>",
+        tip: "<div>Drag over rock to mark it; miners and golems dig marked rock nearest first, and others can join later. Dirt is quick, grey rock slow, black bedrock never breaks. Ctrl+drag removes marks.</div>",
         run: () => setMode({ kind: "dig" }),
         active: mode?.kind === "dig",
       });
@@ -819,26 +885,50 @@ function cardButtons(): CardButton[] {
   const b = buildings[0];
   if (!b) return out;
   const def = BUILDINGS[b.type as BuildingType];
+  const tech = techOf(world.side);
   if (b.complete) {
     def.trains.forEach((unit, slot) => {
       const u = UNITS[unit];
       out.push({
         slot,
-        key: u.hotkey,
         icon: ICON[unit],
         name: u.name,
-        tip: `<b>${u.name}</b> (${u.hotkey})${costHtml(u.cost, u.seconds)}<div>${u.blurb}</div><div class="muted">${u.hp} hp · ${u.damage} damage${u.range >= 1 ? ` · range ${u.range}` : ""} · ${u.supply} supply</div>`,
+        tip: `${costHtml(u.cost, u.seconds)}<div>${u.blurb}</div><div class="muted">${maxHpOf(tech, unit)} hp · ${damageOf(tech, unit)} damage${u.range >= 1 ? ` · range ${rangeOf(tech, unit)}` : ""} · ${u.supply} supply</div>`,
         run: () => train(unit),
         poor: poor(u.cost),
       });
     });
+    // One button per research slot: the next level not yet finished.
+    const queued = techQueued(world.side);
+    const slots = new Map<number, TechId>();
+    for (const id of def.research) if (!tech.has(id) && !slots.has(TECH[id].slot)) slots.set(TECH[id].slot, id);
+    for (const [slot, id] of slots) {
+      const t = TECH[id];
+      const busy = queued.has(id);
+      const blocked = (t.after && !tech.has(t.after)) || (t.needs && !has(t.needs));
+      const why = busy
+        ? "Being researched."
+        : t.after && !tech.has(t.after)
+          ? `Needs ${TECH[t.after].name} first.`
+          : t.needs && !has(t.needs)
+            ? `Needs a ${BUILDINGS[t.needs].name.toLowerCase()}.`
+            : "";
+      out.push({
+        slot,
+        icon: TECH_ICON[id],
+        name: t.name,
+        tip: `${costHtml(t.cost, t.seconds)}<div>${t.blurb}</div>${why ? `<div class="warn">${why}</div>` : ""}`,
+        run: () => research(id),
+        disabled: busy || !!blocked,
+        poor: poor(t.cost),
+      });
+    }
     if (def.trains.length)
       out.push({
-        slot: 4,
-        key: "R",
+        slot: 9,
         icon: "⚑",
-        name: "Rally",
-        tip: "<b>Set rally point</b> (R)<div>New units walk there. Rally a hall onto ore or crystal and new miners start mining. Right-click does the same.</div>",
+        name: "Set rally point",
+        tip: "<div>New units walk there. Rally a hall onto ore or crystal and new miners start mining. Right-click does the same.</div>",
         run: () => setMode({ kind: "rally" }),
         active: mode?.kind === "rally",
       });
@@ -846,12 +936,11 @@ function cardButtons(): CardButton[] {
   if (!b.complete || b.queue.length) {
     out.push({
       slot: 14,
-      key: "Escape",
       icon: "✕",
       name: "Cancel",
       tip: b.complete
-        ? "<b>Cancel</b> (Esc)<div>Cancel the last unit in the queue for a full refund.</div>"
-        : "<b>Cancel</b> (Esc)<div>Stop construction and get 75% back.</div>",
+        ? "<div>Cancel the last entry in the queue for a full refund. Or Esc, or click it in the queue.</div>"
+        : "<div>Stop construction and get 75% back. Or Esc.</div>",
       run: cancel,
     });
   }
@@ -860,7 +949,7 @@ function cardButtons(): CardButton[] {
 
 function renderCard() {
   const buttons = cardButtons();
-  const key = buttons.map((b) => `${b.slot}${b.key}${b.active}${b.disabled}${b.poor}`).join("|") + selected.size;
+  const key = buttons.map((b) => `${b.slot}${b.name}${b.active}${b.disabled}${b.poor}`).join("|") + selected.size + gridLabels.join("");
   if (key === cardKey) return;
   cardKey = key;
   const cells: string[] = [];
@@ -871,8 +960,9 @@ function renderCard() {
       continue;
     }
     const cls = ["cmd", b.active ? "active" : "", b.disabled ? "disabled" : "", b.poor ? "poor" : ""].join(" ");
+    const tip = `<b>${b.name}</b> (${slotKey(slot)})${b.tip}`;
     cells.push(
-      `<button class="${cls}" data-slot="${slot}" data-tip="${escapeHtml(b.tip)}"><span class="key">${b.key === "Escape" ? "Esc" : b.key}</span>${b.icon}</button>`,
+      `<button class="${cls}" data-slot="${slot}" data-tip="${escapeHtml(tip)}"><span class="key">${slotKey(slot)}</span>${b.icon}</button>`,
     );
   }
   $("card").innerHTML = cells.join("");
@@ -886,6 +976,12 @@ function renderCard() {
 
 function hpColor(frac: number) {
   return frac > 0.6 ? "#5dff7a" : frac > 0.3 ? "#ffd84a" : "#ff5a4a";
+}
+
+/** Name and icon of a queue entry: a unit type or an upgrade. */
+function entryInfo(entry: string) {
+  if (entry in TECH) return { name: TECH[entry as TechId].name, icon: TECH_ICON[entry as TechId] };
+  return { name: UNITS[entry as UnitType].name, icon: ICON[entry] };
 }
 
 function renderInfo() {
@@ -905,18 +1001,23 @@ function renderInfo() {
     const b = s.buildings.get(String(id));
     if (u) {
       const def = UNITS[u.type];
+      const tech = techOf(u.owner);
+      const hpMax = maxHpOf(tech, u.type);
+      const armor = armorOf(tech, u.type);
+      const range = rangeOf(tech, u.type);
       const enemy = u.owner !== world.side && !world.spectator;
       const status = u.state.act ? ACT_LABEL[u.state.act] : (ORDER_LABEL[u.state.order] ?? "");
       const carry = u.state.carry ? ` · carrying ${u.state.carry === 1 ? "ore" : "crystal"}` : "";
       html = `<div class="portrait ${u.owner === (world.spectator ? 0 : world.side) ? "" : "enemy"}">${ICON[u.type]}</div>
         <div class="details"><div class="title">${def.name}</div>
-        <div class="hp-text" style="color:${hpColor(u.state.hp / def.hp)}">${u.state.hp} / ${def.hp}</div>
-        <div class="stats">${def.damage} damage${def.vsBuilding ? ` (+${def.vsBuilding} vs buildings)` : ""} · ${def.range >= 1 ? `range ${def.range}` : "melee"} · speed ${def.speed}${def.dig ? " · digs" : ""}</div>
+        <div class="hp-text" style="color:${hpColor(u.state.hp / hpMax)}">${u.state.hp} / ${hpMax}</div>
+        <div class="stats">${damageOf(tech, u.type)} damage${def.vsBuilding ? ` (+${def.vsBuilding} vs buildings)` : ""} · ${range >= 1 ? `range ${range}` : "melee"}${armor ? ` · ${armor} armor` : ""} · speed ${+speedOf(tech, u.type).toFixed(1)}${def.dig ? " · digs" : ""}</div>
         ${enemy ? "" : `<div class="status">${status}${carry}</div>`}
         <div class="stats">${def.blurb}</div></div>`;
     } else if (b) {
       const type = b.type as BuildingType;
       const def = BUILDINGS[type];
+      const tech = techOf(b.owner);
       let extra = "";
       if (!b.started) extra = `<div class="status">Waiting for a miner</div>`;
       else if (!b.complete) {
@@ -927,24 +1028,29 @@ function renderInfo() {
         const slots: string[] = [];
         const queue = [...b.queue, ...pending];
         for (let i = 0; i < QUEUE_LIMIT; i++) {
-          const unit = queue[i] as UnitType | undefined;
-          if (!unit) {
+          const entry = queue[i];
+          if (!entry) {
             slots.push(`<button class="slot" disabled></button>`);
             continue;
           }
+          const info = entryInfo(entry);
           const isPending = i >= b.queue.length;
           const bar =
             i === 0 && !isPending
-              ? `<span class="bar"><div style="width:${(b.training / trainTicks(unit)) * 100}%;${b.blocked ? "background:#ff5a4a" : ""}"></div></span>`
+              ? `<span class="bar"><div style="width:${(b.training / queueTicks(entry)) * 100}%;${b.blocked ? "background:#ff5a4a" : ""}"></div></span>`
               : "";
           slots.push(
-            `<button class="slot ${isPending ? "pending" : ""}" data-index="${i}" title="Cancel ${UNITS[unit].name}">${ICON[unit]}${bar}</button>`,
+            `<button class="slot ${isPending ? "pending" : ""}" data-index="${i}" title="Cancel ${info.name}">${info.icon}${bar}</button>`,
           );
         }
-        if (def.trains.length)
+        if (def.trains.length || def.research.length)
           extra = `<div class="queue">${slots.join("")}</div>${b.blocked ? `<div class="status" style="color:#ff5a4a">Supply blocked: build a hut</div>` : ""}`;
+        if (def.research.length) {
+          const done = def.research.filter((t) => tech.has(t)).map((t) => TECH[t].name);
+          extra += `<div class="stats">${done.length ? `Done: ${done.join(", ")}` : "No upgrades yet"}</div>`;
+        }
         if (def.supply) extra += `<div class="stats">+${def.supply} supply</div>`;
-        if (def.damage) extra += `<div class="stats">${def.damage} damage · range ${def.range}</div>`;
+        if (def.damage) extra += `<div class="stats">${towerDamageOf(tech)} damage · range ${towerRangeOf(tech)}</div>`;
       }
       html = `<div class="portrait ${b.owner === (world.spectator ? 0 : world.side) ? "" : "enemy"}">${ICON[type]}</div>
         <div class="details"><div class="title">${def.name}</div>
@@ -956,14 +1062,14 @@ function renderInfo() {
       const u = world.units.get(id);
       const b = s.buildings.get(String(id));
       const type = u?.type ?? b?.type ?? "";
-      const frac = u ? u.state.hp / UNITS[u.type].hp : b ? b.hp / BUILDINGS[b.type as BuildingType].hp : 1;
+      const frac = u ? Math.min(1, u.state.hp / maxHpOf(techOf(u.owner), u.type)) : b ? b.hp / BUILDINGS[b.type as BuildingType].hp : 1;
       return `<button class="chip" data-id="${id}" title="${type}">${ICON[type]}<span class="hp" style="background:${hpColor(frac)};right:${3 + (1 - frac) * 30}px"></span></button>`;
     });
     html = `<div class="group-grid">${chips.join("")}</div>`;
   } else {
     const p = world.me(s);
     html = p
-      ? `<div class="details"><div class="stats">Drag to select. Right-click to move, mine, dig or attack. Press D with miners selected and drag over rock to tunnel. Hover the buttons on the right for details.</div></div>`
+      ? `<div class="details"><div class="stats">Drag to select. Right-click to move, mine, dig or attack. With miners selected, press ${slotKey(8)} and drag over rock to tunnel. The buttons on the right match your keyboard: top-left button is ${slotKey(0)}. Hover them for details.</div></div>`
       : "";
   }
   const key = html.replace(/style="width:[^"]*"/g, "");
@@ -987,8 +1093,7 @@ function bindInfo() {
       const b = activeBuildings()[0];
       const index = Number(el.dataset.index);
       if (!b || index >= b.queue.length) return;
-      const unit = b.queue[index] as UnitType;
-      send({ type: "cancel", buildings: [b.id], index }, { cost: { ore: -UNITS[unit].cost.ore, crystal: -UNITS[unit].cost.crystal } });
+      send({ type: "cancel", buildings: [b.id], index }, { cost: refundOf(b.queue[index]) });
     };
   }
   for (const el of $("info").querySelectorAll<HTMLButtonElement>(".chip[data-id]")) {
@@ -1063,6 +1168,8 @@ function renderTop() {
     }
   }
   $("mute").textContent = isMuted() ? "🔇" : "🔊";
+  $("music").textContent = "🎵";
+  $("music").classList.toggle("off", !music.isOn());
 }
 
 function setWatch(side: number) {
@@ -1280,6 +1387,12 @@ function onFx(events: SimFx[]) {
         break;
       case "trained":
         if (e.owner === world.side) sfx.trained();
+        break;
+      case "researched":
+        if (e.owner === world.side) {
+          sfx.built();
+          toast(`${TECH[e.tech as TechId].name} researched`);
+        }
         break;
       case "alert":
         if (e.owner === world.side) {
@@ -1581,10 +1694,15 @@ function bindKeys() {
         cardKey = "";
         return;
       }
+      cardButtons()
+        .find((b) => b.slot === 14)
+        ?.run();
+      return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
-    const button = cardButtons().find((b) => b.key === key);
+    // Grid hotkeys: the key's position on the keyboard picks the button at the same place on the card.
+    const slot = GRID_CODES.indexOf(e.code);
+    const button = slot >= 0 ? cardButtons().find((b) => b.slot === slot) : undefined;
     if (button) {
       e.preventDefault();
       button.run();
@@ -1680,6 +1798,14 @@ function main() {
   $("mute").onclick = () => {
     toggleMute();
     renderTop();
+  };
+  $("music").onclick = () => {
+    music.toggle();
+    renderTop();
+  };
+  $("fullscreen").onclick = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void document.documentElement.requestFullscreen().catch(() => toast("Fullscreen isn't available here"));
   };
   $("concede").onclick = () => {
     const button = $("concede");

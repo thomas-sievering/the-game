@@ -15,6 +15,8 @@ export const PlayerState = schema(
     ack: t.uint32().default(0),
     /** Rock cells this player marked for digging. */
     marks: t.array("uint16"),
+    /** Finished upgrades. */
+    tech: t.array("string"),
     mined: t.uint32().default(0),
     killed: t.uint16().default(0),
     lost: t.uint16().default(0),
@@ -67,6 +69,7 @@ export const BuildingState = schema(
     complete: t.boolean().default(false),
     /** Construction ticks done. */
     progress: t.uint16().default(0),
+    /** Unit types being trained or upgrade ids being researched, first one in progress. */
     queue: t.array("string"),
     /** Training ticks done on the first unit in the queue. */
     training: t.uint16().default(0),

@@ -122,7 +122,7 @@ test("two players mine, train, build, dig and one gives up", async ({ browser })
   await alice.mouse.click(hp.x, hp.y);
   await expect(alice.locator("#info .title")).toHaveText("Hall");
   const oreBefore = Number(await alice.locator("#res-ore span").innerText());
-  await alice.keyboard.press("e");
+  await alice.keyboard.press("KeyQ"); // grid hotkey: top-left button, Train miner
   await expect.poll(async () => Number(await alice.locator("#res-ore span").innerText())).toBeLessThanOrEqual(oreBefore - 50 + 10);
   await expect
     .poll(async () => (await cave(alice, (c) => c.buildings())).find((b) => b.type === "hall" && b.owner === 0)!.queue)
@@ -130,12 +130,12 @@ test("two players mine, train, build, dig and one gives up", async ({ browser })
   await expect(alice.locator("#info .slot[data-index]")).toHaveCount(1);
   await alice.screenshot({ path: shots("3-training") });
 
-  // Back to the miners with 1; one of them builds a hut with B, U and a click.
+  // Back to the miners with 1; one of them builds a hut with the grid keys (Build bottom left, Hut second) and a click.
   await alice.keyboard.press("1");
   await expect.poll(async () => (await cave(alice, (c) => c.selected())).length).toBe(6);
   await expect.poll(async () => (await cave(alice, (c) => c.player()))!.ore, { timeout: 30_000 }).toBeGreaterThanOrEqual(100);
-  await alice.keyboard.press("b");
-  await alice.keyboard.press("u");
+  await alice.keyboard.press("KeyZ"); // bottom-left: Build
+  await alice.keyboard.press("KeyW"); // second button: Hut
   const spot = { x: hall.x + 5, y: hall.y + 2 };
   const sp = await screen(alice, spot.x + 1, spot.y + 1);
   await alice.mouse.move(sp.x, sp.y);
@@ -145,7 +145,7 @@ test("two players mine, train, build, dig and one gives up", async ({ browser })
     .poll(async () => (await cave(alice, (c) => c.buildings())).some((b) => b.type === "hut" && b.owner === 0), { timeout: 10_000 })
     .toBe(true);
 
-  // Alice digs: D, then drag over rock next to her chamber.
+  // Alice digs: Dig, then drag over rock next to her chamber.
   await alice.keyboard.press("1");
   const rock = await cave(
     alice,
@@ -157,7 +157,7 @@ test("two players mine, train, build, dig and one gives up", async ({ browser })
     [DIRT, ROCK],
   );
   expect(rock).not.toBeNull();
-  await alice.keyboard.press("d");
+  await alice.keyboard.press("KeyF"); // Dig
   const a = await screen(alice, rock!.x + 0.5, rock!.y - 0.5);
   const b = await screen(alice, rock!.x + 3.5, rock!.y + 1.5);
   await alice.mouse.move(a.x, a.y);

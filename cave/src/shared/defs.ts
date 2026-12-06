@@ -32,7 +32,7 @@ export const QUEUE_LIMIT = 5;
 export const CANCEL_REFUND = 0.75;
 
 export type UnitType = "worker" | "grunt" | "slinger" | "golem";
-export type BuildingType = "hall" | "hut" | "barracks" | "workshop" | "tower";
+export type BuildingType = "hall" | "hut" | "barracks" | "workshop" | "tower" | "forge" | "assayer";
 
 export interface Cost {
   ore: number;
@@ -146,6 +146,8 @@ export interface BuildingDef {
   supply: number;
   vision: number;
   trains: UnitType[];
+  /** Upgrades researched here. */
+  research: TechId[];
   requires: BuildingType | null;
   hotkey: string;
   blurb: string;
@@ -164,6 +166,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     supply: 10,
     vision: 9,
     trains: ["worker"],
+    research: [],
     requires: null,
     hotkey: "H",
     blurb: "Trains miners. Miners drop ore and crystal here. +10 supply.",
@@ -177,6 +180,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     supply: 8,
     vision: 6,
     trains: [],
+    research: [],
     requires: null,
     hotkey: "U",
     blurb: "+8 supply.",
@@ -190,6 +194,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     supply: 0,
     vision: 7,
     trains: ["grunt", "slinger"],
+    research: [],
     requires: null,
     hotkey: "B",
     blurb: "Trains grunts and slingers.",
@@ -203,6 +208,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     supply: 0,
     vision: 7,
     trains: ["golem"],
+    research: [],
     requires: "barracks",
     hotkey: "W",
     blurb: "Builds golems. Needs a barracks.",
@@ -210,20 +216,159 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
   tower: {
     name: "Tower",
     size: 1,
-    hp: 450,
+    hp: 650,
     cost: { ore: 100, crystal: 50 },
     seconds: 30,
     supply: 0,
     vision: 9,
     trains: [],
+    research: [],
     requires: "barracks",
     hotkey: "T",
-    blurb: "Shoots enemies within 6 cells. Small enough to plug a tunnel. Needs a barracks.",
-    damage: 12,
-    range: 6,
-    cooldown: 1,
+    blurb: "Shoots enemies within 6.5 cells. Small enough to plug a tunnel. Needs a barracks.",
+    damage: 20,
+    range: 6.5,
+    cooldown: 0.9,
+  },
+  forge: {
+    name: "Forge",
+    size: 2,
+    hp: 750,
+    cost: { ore: 150, crystal: 0 },
+    seconds: 35,
+    supply: 0,
+    vision: 6,
+    trains: [],
+    research: ["weapons1", "weapons2", "armor1", "armor2", "slings", "hide", "bolts"],
+    requires: "barracks",
+    hotkey: "F",
+    blurb: "Researches upgrades for your army and towers. Needs a barracks.",
+  },
+  assayer: {
+    name: "Assayer",
+    size: 2,
+    hp: 600,
+    cost: { ore: 125, crystal: 0 },
+    seconds: 30,
+    supply: 0,
+    vision: 6,
+    trains: [],
+    research: ["carts", "sieves", "picks", "boots"],
+    requires: null,
+    hotkey: "Y",
+    blurb: "Researches upgrades for mining, digging and your miners.",
   },
 };
+
+export type TechId = "weapons1" | "weapons2" | "armor1" | "armor2" | "slings" | "hide" | "bolts" | "carts" | "sieves" | "picks" | "boots";
+
+export interface TechDef {
+  name: string;
+  building: BuildingType;
+  cost: Cost;
+  seconds: number;
+  /** Needs this upgrade finished first, and/or this building. */
+  after?: TechId;
+  needs?: BuildingType;
+  /** Command card slot (0–14); a level 2 upgrade takes its level 1's slot once that is done. */
+  slot: number;
+  blurb: string;
+}
+
+export const TECH: Record<TechId, TechDef> = {
+  weapons1: {
+    name: "Weapons 1",
+    building: "forge",
+    cost: { ore: 100, crystal: 50 },
+    seconds: 45,
+    slot: 0,
+    blurb: "Grunts, slingers and golems deal +1 damage.",
+  },
+  weapons2: {
+    name: "Weapons 2",
+    building: "forge",
+    cost: { ore: 175, crystal: 125 },
+    seconds: 60,
+    after: "weapons1",
+    slot: 0,
+    blurb: "Another +1 damage for grunts, slingers and golems.",
+  },
+  armor1: {
+    name: "Armor 1",
+    building: "forge",
+    cost: { ore: 100, crystal: 50 },
+    seconds: 45,
+    slot: 1,
+    blurb: "Grunts, slingers and golems take 1 less damage from every hit.",
+  },
+  armor2: {
+    name: "Armor 2",
+    building: "forge",
+    cost: { ore: 175, crystal: 125 },
+    seconds: 60,
+    after: "armor1",
+    slot: 1,
+    blurb: "Another 1 less damage taken per hit.",
+  },
+  slings: {
+    name: "Long slings",
+    building: "forge",
+    cost: { ore: 100, crystal: 100 },
+    seconds: 50,
+    slot: 2,
+    blurb: "Slingers reach 1 cell further.",
+  },
+  hide: {
+    name: "Stone hide",
+    building: "forge",
+    cost: { ore: 150, crystal: 150 },
+    seconds: 60,
+    needs: "workshop",
+    slot: 3,
+    blurb: "Golems get +100 hit points. Needs a workshop.",
+  },
+  bolts: {
+    name: "Bolt throwers",
+    building: "forge",
+    cost: { ore: 100, crystal: 75 },
+    seconds: 45,
+    slot: 4,
+    blurb: "Towers deal +8 damage and reach 1 cell further.",
+  },
+  carts: {
+    name: "Ore carts",
+    building: "assayer",
+    cost: { ore: 100, crystal: 0 },
+    seconds: 40,
+    slot: 0,
+    blurb: "Miners carry 6 ore per trip instead of 5.",
+  },
+  sieves: {
+    name: "Crystal sieves",
+    building: "assayer",
+    cost: { ore: 75, crystal: 75 },
+    seconds: 45,
+    slot: 1,
+    blurb: "Miners carry 5 crystal per trip instead of 4.",
+  },
+  picks: {
+    name: "Steel picks",
+    building: "assayer",
+    cost: { ore: 75, crystal: 25 },
+    seconds: 35,
+    slot: 2,
+    blurb: "Miners and golems dig 60% faster.",
+  },
+  boots: {
+    name: "Miner boots",
+    building: "assayer",
+    cost: { ore: 100, crystal: 50 },
+    seconds: 40,
+    slot: 3,
+    blurb: "Miners walk 20% faster.",
+  },
+};
+export const TECH_IDS = Object.keys(TECH) as TechId[];
 
 export const UNIT_TYPES = Object.keys(UNITS) as UnitType[];
 export const BUILDING_TYPES = Object.keys(BUILDINGS) as BuildingType[];

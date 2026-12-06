@@ -16,7 +16,7 @@ import {
   W,
   buildTicks,
   cellAt,
-  trainTicks,
+  queueTicks,
 } from "../shared/sim";
 import type { BuildingState, CaveState } from "../shared/state";
 import type { World } from "./world";
@@ -265,22 +265,64 @@ export class Renderer {
         if (kind(x - 1, y) === FLOOR) g.rect(x, y, 0.05, 0.7).fill({ color: 0xffffff, alpha: 0.08 });
         if (kind(x + 1, y) === FLOOR) g.rect(x + 0.95, y, 0.05, 0.7).fill({ color: 0x000000, alpha: 0.2 });
         if (k === ORE) {
+          // Rounded gold nuggets set in the rock, with a thin vein; fewer as the cell runs out.
           const left = world.amount[c] / RESOURCES.ore.main;
-          const n = left > 0.5 ? 4 : left > 0.2 ? 3 : 2;
-          for (let s = 0; s < n; s++) {
-            const nx = x + 0.18 + hash(c + s * 11) * 0.6;
-            const ny = y + 0.15 + hash(c + s * 13) * 0.45;
-            const size = 0.1 + hash(c + s * 17) * 0.08;
-            g.poly([nx, ny - size, nx + size, ny, nx, ny + size * 0.8, nx - size, ny]).fill(s % 2 ? 0xffd56b : COLORS.ore);
+          const n = left > 0.55 ? 4 : left > 0.25 ? 3 : 2;
+          g.moveTo(x + 0.1, y + 0.2 + hash(c + 3) * 0.3)
+            .lineTo(x + 0.5, y + 0.35 + hash(c + 5) * 0.2)
+            .lineTo(x + 0.9, y + 0.25 + hash(c + 6) * 0.35)
+            .stroke({ width: 0.035, color: 0xc28a2a, alpha: 0.7 });
+          for (let i = 0; i < n; i++) {
+            const nx = x + 0.22 + hash(c + i * 11) * 0.56;
+            const ny = y + 0.2 + hash(c + i * 13) * 0.4;
+            const r = 0.085 + hash(c + i * 17) * 0.06;
+            g.ellipse(nx + 0.02, ny + 0.04, r, r * 0.8).fill({ color: 0x000000, alpha: 0.35 });
+            g.ellipse(nx, ny, r, r * 0.82).fill(0xd9971f);
+            g.ellipse(nx - r * 0.15, ny - r * 0.15, r * 0.7, r * 0.55).fill(0xf5bd45);
+            g.circle(nx - r * 0.35, ny - r * 0.35, r * 0.25).fill(0xfff0b0);
           }
         } else if (k === CRYSTAL) {
-          for (let s = 0; s < 3; s++) {
-            const nx = x + 0.22 + s * 0.27 + (hash(c + s) - 0.5) * 0.1;
-            const tall = 0.35 + hash(c + s * 7) * 0.3;
-            const base = y + 0.78;
-            g.poly([nx - 0.09, base, nx, base - tall, nx + 0.09, base]).fill(s === 1 ? 0xa8f4ff : COLORS.crystal);
+          // A cluster of chunky, faceted gems with a soft glow: a treasure, not a hazard.
+          g.ellipse(x + 0.5, y + 0.62, 0.5, 0.36).fill({ color: COLORS.crystal, alpha: 0.12 });
+          const gems = [
+            { dx: 0.3, dy: 0.62, r: 0.16 },
+            { dx: 0.66, dy: 0.6, r: 0.14 },
+            { dx: 0.48, dy: 0.42, r: 0.2 },
+          ];
+          for (let i = 0; i < gems.length; i++) {
+            const gem = gems[i];
+            const gx = x + gem.dx + (hash(c + i * 5) - 0.5) * 0.08;
+            const gy = y + gem.dy + (hash(c + i * 9) - 0.5) * 0.06;
+            const r = gem.r * (0.9 + hash(c + i * 3) * 0.25);
+            const h = r * 0.62;
+            // Hexagon outline, flat-topped: wide and squat.
+            const pts = [gx - r, gy, gx - r / 2, gy - h, gx + r / 2, gy - h, gx + r, gy, gx + r / 2, gy + h, gx - r / 2, gy + h];
+            g.ellipse(gx + 0.03, gy + h + 0.02, r * 0.9, r * 0.25).fill({ color: 0x000000, alpha: 0.35 });
+            g.poly(pts).fill(0x2aa6c4);
+            // Lit top-left facets, shaded bottom-right facets, bright table in the middle.
+            g.poly([gx - r, gy, gx - r / 2, gy - h, gx + r / 2, gy - h, gx + r * 0.25, gy - h * 0.3, gx - r * 0.25, gy - h * 0.3]).fill(
+              0x7fe9ff,
+            );
+            g.poly([gx + r, gy, gx + r / 2, gy + h, gx - r / 2, gy + h, gx - r * 0.25, gy + h * 0.3, gx + r * 0.25, gy + h * 0.3]).fill(
+              0x1b7290,
+            );
+            g.poly([
+              gx - r * 0.25,
+              gy - h * 0.3,
+              gx + r * 0.25,
+              gy - h * 0.3,
+              gx + r * 0.4,
+              gy,
+              gx + r * 0.25,
+              gy + h * 0.3,
+              gx - r * 0.25,
+              gy + h * 0.3,
+              gx - r * 0.4,
+              gy,
+            ]).fill(0x56e3ff);
+            g.poly(pts).stroke({ width: 0.025, color: 0xc9f8ff, alpha: 0.6 });
+            g.circle(gx - r * 0.35, gy - h * 0.55, r * 0.14).fill({ color: 0xffffff, alpha: 0.9 });
           }
-          g.circle(x + 0.5, y + 0.5, 0.55).fill({ color: COLORS.crystal, alpha: 0.08 });
         } else if (k === DIRT || k === ROCK) {
           const hp = world.amount[c] / DIG_HP[k];
           if (hp < 0.67)
@@ -377,7 +419,7 @@ export class Renderer {
         }
         this.bar(g, b.x + 0.15, b.y + s - 0.32, s - 0.3, b.progress / buildTicks(type), 0x6cc4ff);
       } else if (b.queue.length && b.owner === f.blueSide) {
-        this.bar(g, b.x + 0.15, b.y + s - 0.32, s - 0.3, b.training / trainTicks(b.queue[0] as UnitType), b.blocked ? 0xff6655 : 0x9cff8a);
+        this.bar(g, b.x + 0.15, b.y + s - 0.32, s - 0.3, b.training / queueTicks(b.queue[0]), b.blocked ? 0xff6655 : 0x9cff8a);
       }
       if (selected || b.hp < def.hp || f.hover === b.id) this.hpBar(g, b.x + 0.1, b.y - 0.3, s - 0.2, b.hp / def.hp);
     }
@@ -449,6 +491,32 @@ export class Renderer {
         g.circle(cx, cy + 0.05, 0.38).stroke({ width: 0.07, color, alpha });
         g.circle(cx, cy + 0.05, 0.15).fill({ color: 0xffd56b, alpha });
         break;
+      case "forge": {
+        // An anvil with a glowing ember while researching.
+        g.roundRect(cx - 0.55, cy - 0.15, 1.1, 0.28, 0.08).fill({ color: 0x9aa0aa, alpha });
+        g.poly([cx - 0.55, cy - 0.15, cx - 0.78, cy - 0.05, cx - 0.55, cy + 0.06]).fill({ color: 0x9aa0aa, alpha });
+        g.rect(cx - 0.18, cy + 0.12, 0.36, 0.25).fill({ color: 0x6d727c, alpha });
+        g.rect(cx - 0.4, cy + 0.35, 0.8, 0.12).fill({ color: color, alpha });
+        if (b.queue.length) g.circle(cx + 0.3, cy - 0.35, 0.1 + Math.sin(time / 150) * 0.03).fill({ color: 0xff9a3c, alpha: 0.9 });
+        break;
+      }
+      case "assayer": {
+        // Scales weighing a gem and a nugget.
+        g.rect(cx - 0.04, cy - 0.45, 0.08, 0.85).fill({ color: 0xc9b48a, alpha });
+        g.rect(cx - 0.3, cy + 0.38, 0.6, 0.1).fill({ color: color, alpha });
+        const tilt = b.queue.length ? Math.sin(time / 400) * 0.08 : 0;
+        g.moveTo(cx - 0.6, cy - 0.35 + tilt)
+          .lineTo(cx + 0.6, cy - 0.35 - tilt)
+          .stroke({ width: 0.06, color: 0xc9b48a, alpha });
+        g.ellipse(cx - 0.6, cy - 0.12 + tilt, 0.2, 0.07).fill({ color: 0xc9b48a, alpha });
+        g.ellipse(cx + 0.6, cy - 0.12 - tilt, 0.2, 0.07).fill({ color: 0xc9b48a, alpha });
+        g.circle(cx - 0.6, cy - 0.2 + tilt, 0.08).fill({ color: 0xf5bd45, alpha });
+        g.poly([cx + 0.52, cy - 0.2 - tilt, cx + 0.6, cy - 0.3 - tilt, cx + 0.68, cy - 0.2 - tilt, cx + 0.6, cy - 0.12 - tilt]).fill({
+          color: 0x56e3ff,
+          alpha,
+        });
+        break;
+      }
     }
   }
 

@@ -9,6 +9,8 @@ import {
   H,
   TICK_RATE,
   UNITS,
+  type TechId,
+  speedOf,
   type UnitType,
   W,
   addVision,
@@ -54,7 +56,8 @@ interface Pending {
   seq: number;
   time: number;
   cost?: Cost;
-  train?: { building: number; unit: UnitType };
+  /** A unit type or an upgrade id queued at a building. */
+  train?: { building: number; unit: string };
   site?: { type: BuildingType; x: number; y: number };
   marks?: number[];
   rally?: { buildings: number[]; x: number; y: number };
@@ -96,6 +99,8 @@ export class World {
   private haveMap = false;
   private predictions = new Map<number, Prediction>();
   pending: Pending[] = [];
+  /** Own finished upgrades, for predicting with the right speed. */
+  techs = new Set<TechId>();
   seq = 0;
 
   /** The side whose vision is shown, or -1 for everything. */
@@ -149,6 +154,7 @@ export class World {
       this.terrainVersion++;
     }
     const me = this.me(state);
+    this.techs = new Set((me ? [...me.tech] : []) as TechId[]);
     const ack = me?.ack ?? 0;
     this.pending = this.pending.filter((p) => p.seq > ack && now - p.time < PENDING_TIMEOUT);
 
@@ -272,7 +278,7 @@ export class World {
         continue;
       }
       const all = this.straighten([u.x, u.y, ...planPath(this, u, g.isGoal, g.x, g.y, g.exact)], UNITS[u.type].radius);
-      this.predictions.set(id, { seq, pts: all, start: now, speed: UNITS[u.type].speed, length: pathLength(all) });
+      this.predictions.set(id, { seq, pts: all, start: now, speed: speedOf(this.techs, u.type), length: pathLength(all) });
     }
   }
 
