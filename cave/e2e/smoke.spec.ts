@@ -279,11 +279,11 @@ test("spectators watch a bot match with full or per-player vision", async ({ bro
   await host.keyboard.press("0");
   await expect.poll(() => cave(host, (c) => c.watch)).toBe(-1);
 
-  // Clicking a unit shows its details.
-  const unit = (await cave(host, (c) => c.units()))[0];
-  const p = await screen(host, unit.x, unit.y, true);
+  // Clicking a building shows its details (a building, because miners walk off before a slow CI browser clicks).
+  const hall = (await cave(host, (c) => c.buildings())).find((b) => b.type === "hall" && b.owner === 1)!;
+  const p = await screen(host, hall.x + 1.5, hall.y + 1.5, true);
   await host.mouse.click(p.x, p.y);
-  await expect(host.locator("#info .title")).toHaveText("Miner");
+  await expect(host.locator("#info .title")).toHaveText("Hall");
   await host.waitForTimeout(15_000);
   await host.screenshot({ path: shots("9-spectating") });
   await friend.screenshot({ path: shots("9b-spectating-friend") });
