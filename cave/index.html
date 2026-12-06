@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cave</title>
+  </head>
+  <body>
+    <div id="stage"></div>
+
+    <section id="home" class="screen card">
+      <h1>Cave</h1>
+      <p class="muted">
+        1v1 real-time strategy underground. Mine ore and crystal, dig your way through the rock, and break the other base.
+      </p>
+      <input id="name" maxlength="16" autocomplete="off" placeholder="Your name" />
+      <button id="create" class="primary">Create room</button>
+      <div class="join-row">
+        <input id="code" maxlength="4" autocomplete="off" placeholder="CODE" />
+        <button id="join">Join</button>
+      </div>
+      <p id="home-error" class="error"></p>
+    </section>
+
+    <section id="lobby" class="screen card hidden">
+      <p class="muted">Room code</p>
+      <div id="lobby-code" class="room-code"></div>
+      <p id="lobby-players-title" class="list-title"></p>
+      <ul id="lobby-players" class="player-list"></ul>
+      <div id="lobby-spectators-box" class="hidden">
+        <p class="list-title">Spectators</p>
+        <ul id="lobby-spectators" class="player-list"></ul>
+      </div>
+      <button id="add-bot" class="hidden">Add a bot</button>
+      <button id="start" class="primary hidden">Start match</button>
+      <p id="lobby-wait" class="muted"></p>
+      <details class="keys">
+        <summary>Controls</summary>
+        <table>
+          <tr>
+            <td>Left drag</td>
+            <td>Box select (Shift adds)</td>
+          </tr>
+          <tr>
+            <td>Right click</td>
+            <td>Move, attack, mine, dig or build — whatever fits what's under the cursor</td>
+          </tr>
+          <tr>
+            <td>Shift + order</td>
+            <td>Queue it after the current order</td>
+          </tr>
+          <tr>
+            <td>A, then click</td>
+            <td>Attack-move: fight anything on the way</td>
+          </tr>
+          <tr>
+            <td>D, then drag</td>
+            <td>Mark rock for digging (Ctrl+drag unmarks)</td>
+          </tr>
+          <tr>
+            <td>B</td>
+            <td>Build menu (miners)</td>
+          </tr>
+          <tr>
+            <td>S / H</td>
+            <td>Stop / hold position</td>
+          </tr>
+          <tr>
+            <td>Ctrl + 1–9</td>
+            <td>Make a control group; 1–9 selects it, twice jumps to it</td>
+          </tr>
+          <tr>
+            <td>Ctrl/double click</td>
+            <td>Select all of that type on screen</td>
+          </tr>
+          <tr>
+            <td>F1 / F2</td>
+            <td>Idle miner / whole army</td>
+          </tr>
+          <tr>
+            <td>Backspace / Space</td>
+            <td>Jump to your hall / to the last alert</td>
+          </tr>
+          <tr>
+            <td>Arrows, screen edge, middle drag, wheel</td>
+            <td>Camera</td>
+          </tr>
+          <tr>
+            <td>Spectating: 0 / 1 / 2</td>
+            <td>See everything / through one player's eyes</td>
+          </tr>
+        </table>
+      </details>
+    </section>
+
+    <div id="hud" class="hidden">
+      <div class="topbar">
+        <div class="res" id="res-ore" data-tip="<b>Ore</b><div>Mined by miners from gold-flecked rock. Pays for everything.</div>">
+          <i class="gem ore"></i><span></span>
+        </div>
+        <div
+          class="res"
+          id="res-crystal"
+          data-tip="<b>Crystal</b><div>Mined from glowing blue cells, slower than ore. Pays for slingers, golems, the workshop and towers.</div>"
+        >
+          <i class="gem crystal"></i><span></span>
+        </div>
+        <div class="res" id="res-supply" data-tip="<b>Supply</b><div>Each unit takes supply. Halls give 10, huts 8, up to 100.</div>">
+          <i class="supply-icon">⌂</i><span></span>
+        </div>
+        <button
+          id="idle"
+          class="idle hidden"
+          data-tip="<b>Idle miners</b> (F1)<div>Select the next miner with nothing to do.</div>"
+        ></button>
+        <div class="spacer"></div>
+        <div id="clock" class="clock"></div>
+        <div id="spectating" class="muted hidden">Spectating</div>
+        <div id="watch" class="watch hidden"></div>
+        <div class="spacer"></div>
+        <div id="versus" class="versus"></div>
+        <button id="mute" class="icon-button" title="Sound (M)"></button>
+        <button id="concede" class="concede">Give up</button>
+      </div>
+
+      <div class="bottom">
+        <div class="minimap-box"><canvas id="minimap"></canvas></div>
+        <div id="info" class="info"></div>
+        <div id="card" class="card-grid"></div>
+      </div>
+
+      <div id="toast" class="toast hidden"></div>
+      <div id="tip" class="tip hidden"></div>
+      <div id="result" class="result card hidden"></div>
+    </div>
+
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>
