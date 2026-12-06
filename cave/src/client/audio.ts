@@ -110,3 +110,206 @@ export const sfx = {
     for (let i = 0; i < 4; i++) tone(330 / 2 ** (i / 5), 0.3, 0.15, "sawtooth", i * 0.18);
   },
 };
+
+// ------------------------------------------------------------------ music
+
+/**
+ * A slow, generated ambient track: soft pad chords drifting through a minor progression, sparse
+ * pentatonic plucks with an echo, and the odd water drip, all through a long cave reverb.
+ * Nothing repeats exactly, and it stays well below the sound effects.
+ */
+const CHORDS = [
+  [45, 52, 60, 64, 67], // Am(add9)
+  [41, 48, 57, 60, 64], // Fmaj7
+  [48, 55, 59, 64, 67], // Cmaj7
+  [40, 47, 55, 59, 62], // Em7
+  [43, 50, 57, 62, 65], // Dm/G-ish
+  [41, 48, 55, 60, 64], // Fmaj9
+];
+const PENTATONIC = [57, 60, 62, 64, 67, 69, 72, 74, 76, 79];
+const CHORD_SECONDS = 9;
+
+let musicOn = localStorage.getItem("cave.music") !== "0";
+let musicCtx: AudioContext | null = null;
+let musicBus: GainNode | null = null;
+let echoIn: GainNode | null = null;
+let musicTimer = 0;
+let nextChordAt = 0;
+let nextPluckAt = 0;
+let nextDripAt = 0;
+let chordIndex = 0;
+let rng = 12345;
+
+const rand = () => {
+  rng = (rng * 1103515245 + 12345) & 0x7fffffff;
+  return rng / 0x7fffffff;
+};
+const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
+
+function setupMusic(): AudioContext {
+  ctx ??= new AudioContext();
+  const a = ctx;
+  if (musicCtx === a && musicBus) return a;
+  musicCtx = a;
+  musicBus = a.createGain();
+  musicBus.gain.value = 0;
+  // A long, dark reverb made from decaying noise: the cave.
+  const reverb = a.createConvolver();
+  const length = Math.floor(a.sampleRate * 4.5);
+  const impulse = a.createBuffer(2, length, a.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = impulse.getChannelData(ch);
+    for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / length) ** 2.6;
+  }
+  reverb.buffer = impulse;
+  const wet = a.createGain();
+  wet.gain.value = 0.55;
+  const dry = a.createGain();
+  dry.gain.value = 0.6;
+  const tone = a.createBiquadFilter();
+  tone.type = "lowpass";
+  tone.frequency.value = 2400;
+  musicBus.connect(tone);
+  tone.connect(dry).connect(a.destination);
+  tone.connect(reverb).connect(wet).connect(a.destination);
+  // Echo for the plucks.
+  echoIn = a.createGain();
+  const delay = a.createDelay(2);
+  delay.delayTime.value = 0.42;
+  const feedback = a.createGain();
+  feedback.gain.value = 0.38;
+  const echoTone = a.createBiquadFilter();
+  echoTone.type = "lowpass";
+  echoTone.frequency.value = 1800;
+  echoIn.connect(musicBus);
+  echoIn.connect(delay);
+  delay.connect(echoTone).connect(feedback).connect(delay);
+  echoTone.connect(musicBus);
+  return a;
+}
+
+function pad(a: AudioContext, midi: number, at: number, length: number, volume: number) {
+  const gain = a.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.linearRampToValueAtTime(volume, at + 3);
+  gain.gain.setValueAtTime(volume, at + length - 1);
+  gain.gain.linearRampToValueAtTime(0.0001, at + length + 3);
+  const filter = a.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(500, at);
+  filter.frequency.linearRampToValueAtTime(900 + rand() * 500, at + length / 2);
+  filter.frequency.linearRampToValueAtTime(500, at + length + 3);
+  filter.connect(gain).connect(musicBus!);
+  for (const [type, detune] of [
+    ["triangle", -6],
+    ["sine", 5],
+  ] as const) {
+    const osc = a.createOscillator();
+    osc.type = type;
+    osc.frequency.value = hz(midi);
+    osc.detune.value = detune;
+    osc.connect(filter);
+    osc.start(at);
+    osc.stop(at + length + 3.2);
+  }
+}
+
+function pluck(a: AudioContext, midi: number, at: number, volume: number) {
+  const osc = a.createOscillator();
+  osc.type = "sine";
+  osc.frequency.value = hz(midi);
+  const overtone = a.createOscillator();
+  overtone.type = "sine";
+  overtone.frequency.value = hz(midi) * 3;
+  const gain = a.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(volume, at + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + 1.8);
+  const over = a.createGain();
+  over.gain.setValueAtTime(volume * 0.15, at);
+  over.gain.exponentialRampToValueAtTime(0.0001, at + 0.4);
+  osc.connect(gain).connect(echoIn!);
+  overtone.connect(over).connect(echoIn!);
+  osc.start(at);
+  overtone.start(at);
+  osc.stop(at + 2);
+  overtone.stop(at + 0.5);
+}
+
+function drip(a: AudioContext, at: number) {
+  const osc = a.createOscillator();
+  osc.type = "sine";
+  const f = 1400 + rand() * 900;
+  osc.frequency.setValueAtTime(f, at);
+  osc.frequency.exponentialRampToValueAtTime(f * 2.2, at + 0.06);
+  const gain = a.createGain();
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(0.05, at + 0.005);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.12);
+  osc.connect(gain).connect(musicBus!);
+  osc.start(at);
+  osc.stop(at + 0.15);
+}
+
+/** Schedules the next few seconds of music ahead of time. */
+function scheduleMusic() {
+  if (!musicCtx || !musicBus) return;
+  const a = musicCtx;
+  const horizon = a.currentTime + 1.5;
+  while (nextChordAt < horizon) {
+    const chord = CHORDS[chordIndex % CHORDS.length];
+    chordIndex += rand() < 0.75 ? 1 : 2;
+    chord.forEach((note, i) => pad(a, note, nextChordAt + i * 0.15, CHORD_SECONDS, i === 0 ? 0.05 : 0.028));
+    nextChordAt += CHORD_SECONDS;
+  }
+  while (nextPluckAt < horizon) {
+    // Phrases of a few notes, then a rest.
+    const phrase = 2 + Math.floor(rand() * 4);
+    let note = Math.floor(rand() * PENTATONIC.length);
+    for (let i = 0; i < phrase; i++) {
+      note = Math.max(0, Math.min(PENTATONIC.length - 1, note + Math.floor(rand() * 5) - 2));
+      pluck(a, PENTATONIC[note], nextPluckAt + i * (0.45 + rand() * 0.4), 0.05 + rand() * 0.03);
+    }
+    nextPluckAt += phrase * 0.7 + 3 + rand() * 6;
+  }
+  while (nextDripAt < horizon) {
+    drip(a, nextDripAt);
+    nextDripAt += 4 + rand() * 11;
+  }
+}
+
+export const music = {
+  isOn() {
+    return musicOn;
+  },
+  /** Starts (or resumes) the track if music is on. Call from a user gesture the first time. */
+  start() {
+    if (!musicOn) return;
+    const a = setupMusic();
+    if (a.state === "suspended") void a.resume();
+    if (!musicTimer) {
+      const t = a.currentTime + 0.2;
+      nextChordAt = t;
+      nextPluckAt = t + 4;
+      nextDripAt = t + 2;
+      musicTimer = window.setInterval(scheduleMusic, 300);
+      scheduleMusic();
+    }
+    musicBus!.gain.cancelScheduledValues(a.currentTime);
+    musicBus!.gain.setTargetAtTime(0.9, a.currentTime, 1.5);
+  },
+  stop() {
+    if (!musicCtx || !musicBus) return;
+    musicBus.gain.cancelScheduledValues(musicCtx.currentTime);
+    musicBus.gain.setTargetAtTime(0, musicCtx.currentTime, 0.4);
+    window.clearInterval(musicTimer);
+    musicTimer = 0;
+  },
+  toggle() {
+    musicOn = !musicOn;
+    localStorage.setItem("cave.music", musicOn ? "1" : "0");
+    if (musicOn) music.start();
+    else music.stop();
+    return musicOn;
+  },
+};

@@ -232,6 +232,10 @@ export class CaveRoom extends Room<{ state: CaveState }> {
       set(view, "mined", p.mined);
       set(view, "killed", p.killed);
       set(view, "lost", p.lost);
+      if (view.tech.length !== p.tech.size) {
+        view.tech.clear();
+        for (const t of p.tech) view.tech.push(t);
+      }
       const marks = [...p.marks].sort((a, b) => a - b);
       if (marks.length !== view.marks.length || marks.some((m, i) => view.marks[i] !== m)) {
         view.marks.clear();
@@ -275,9 +279,9 @@ export class CaveRoom extends Room<{ state: CaveState }> {
       set(view, "rallyX", b.rallyX);
       set(view, "rallyY", b.rallyY);
       set(view, "blocked", b.blocked);
-      if (b.queue.length !== view.queue.length || b.queue.some((q, i) => view.queue[i] !== q.unit)) {
+      if (b.queue.length !== view.queue.length || b.queue.some((q, i) => view.queue[i] !== (q.unit ?? q.tech))) {
         view.queue.clear();
-        for (const q of b.queue) view.queue.push(q.unit);
+        for (const q of b.queue) view.queue.push((q.unit ?? q.tech)!);
       }
     }
 

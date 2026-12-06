@@ -322,6 +322,11 @@ button.primary {
   font-size: 14px;
 }
 
+.icon-button.off {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
 .concede {
   padding: 3px 10px;
   font-size: 13px;

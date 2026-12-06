@@ -26,10 +26,18 @@ import {
   sideRank,
   inBounds,
   placementError,
+  researchError,
+  TECH,
+  type TechId,
   supplyMax,
   supplyUsed,
   walkable,
 } from "./sim";
+
+const BOT_RESEARCH: Partial<Record<BuildingType, TechId[]>> = {
+  assayer: ["carts", "picks", "sieves", "boots"],
+  forge: ["weapons1", "armor1", "slings", "hide", "weapons2", "armor2", "bolts"],
+};
 
 export interface BotMemory {
   side: Side;
@@ -95,6 +103,8 @@ export function botStep(game: Game, bot: BotMemory) {
   else if (done("barracks") && count("workshop") === 0 && me.crystal >= 100) tryBuild("workshop");
   else if (done("barracks") && count("barracks") < (me.ore > 600 ? 4 : 2) && workers.length >= 14 && me.ore > 300) tryBuild("barracks");
   else if (done("barracks") && count("tower") < 1 && me.ore > 250 && me.crystal > 50) tryBuild("tower");
+  else if (done("barracks") && count("assayer") === 0 && workers.length >= 14 && me.ore > 200) tryBuild("assayer");
+  else if (done("workshop") && count("forge") === 0 && me.ore > 250) tryBuild("forge");
 
   // Production.
   if (workers.length < 18 && hall.queue.length < 1) say({ type: "train", buildings: [hall.id], unit: "worker" });
@@ -105,6 +115,12 @@ export function botStep(game: Game, bot: BotMemory) {
     else if (b.type === "barracks")
       unit = me.crystal >= 25 && army.filter((u) => u.type === "slinger").length * 2 < army.length + 1 ? "slinger" : "grunt";
     if (unit && me.ore >= UNITS[unit].cost.ore && me.crystal >= UNITS[unit].cost.crystal) say({ type: "train", buildings: [b.id], unit });
+    // Research the first upgrade it can afford, in a fixed order per building.
+    if (BUILDINGS[b.type].research.length && !b.queue.length) {
+      const next = BOT_RESEARCH[b.type]?.find((t) => !researchError(game, side, t));
+      if (next && me.ore >= TECH[next].cost.ore + 100 && me.crystal >= TECH[next].cost.crystal)
+        say({ type: "research", buildings: [b.id], tech: next });
+    }
   }
 
   // Dig a tunnel towards the enemy once the economy is going.

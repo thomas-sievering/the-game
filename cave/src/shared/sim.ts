@@ -17,6 +17,8 @@ import {
   RESOURCES,
   type Resource,
   START,
+  TECH,
+  type TechId,
   TICK_RATE,
   UNITS,
   type UnitType,
@@ -92,8 +94,10 @@ export interface Unit {
   bestDist: number;
 }
 
+/** A unit being trained or an upgrade being researched. */
 export interface QueueItem {
-  unit: UnitType;
+  unit?: UnitType;
+  tech?: TechId;
   progress: number;
 }
 
@@ -130,6 +134,8 @@ export interface Player {
   mined: number;
   lost: number;
   killed: number;
+  /** Finished upgrades. */
+  tech: Set<TechId>;
 }
 
 export type Fx =
@@ -139,7 +145,8 @@ export type Fx =
   | { k: "built"; id: number; owner: number; kind: string }
   | { k: "trained"; id: number; owner: number; kind: string }
   | { k: "alert"; owner: number; x: number; y: number }
-  | { k: "error"; owner: number; text: string };
+  | { k: "error"; owner: number; text: string }
+  | { k: "researched"; owner: number; tech: string };
 
 export interface Game {
   seed: number;
@@ -167,6 +174,37 @@ export interface Game {
 const ticks = (seconds: number) => Math.round(seconds * TICK_RATE);
 export const buildTicks = (type: BuildingType) => ticks(BUILDINGS[type].seconds);
 export const trainTicks = (type: UnitType) => ticks(UNITS[type].seconds);
+export const researchTicks = (tech: TechId) => ticks(TECH[tech].seconds);
+/** Ticks a queue entry (a unit type or an upgrade id) takes. */
+export const queueTicks = (entry: string) => (entry in TECH ? researchTicks(entry as TechId) : trainTicks(entry as UnitType));
+
+// ---------------------------------------------------------------- upgrades
+
+/** Anything with a set of finished upgrades: a sim player's set, or the client's view of one. */
+export type Techs = { has(tech: TechId): boolean };
+const army = (type: UnitType) => type !== "worker";
+const level = (t: Techs, a: TechId, b: TechId) => (t.has(a) ? 1 : 0) + (t.has(b) ? 1 : 0);
+
+export const damageOf = (t: Techs, type: UnitType) => UNITS[type].damage + (army(type) ? level(t, "weapons1", "weapons2") : 0);
+export const armorOf = (t: Techs, type: UnitType) => (army(type) ? level(t, "armor1", "armor2") : 0);
+export const rangeOf = (t: Techs, type: UnitType) => UNITS[type].range + (type === "slinger" && t.has("slings") ? 1 : 0);
+export const maxHpOf = (t: Techs, type: UnitType) => UNITS[type].hp + (type === "golem" && t.has("hide") ? 100 : 0);
+export const speedOf = (t: Techs, type: UnitType) => UNITS[type].speed * (type === "worker" && t.has("boots") ? 1.2 : 1);
+export const digOf = (t: Techs, type: UnitType) => UNITS[type].dig * (t.has("picks") ? 1.6 : 1);
+export const carryOf = (t: Techs, res: Resource) => RESOURCES[res].carry + ((res === "ore" ? t.has("carts") : t.has("sieves")) ? 1 : 0);
+export const towerDamageOf = (t: Techs) => (BUILDINGS.tower.damage ?? 0) + (t.has("bolts") ? 8 : 0);
+export const towerRangeOf = (t: Techs) => (BUILDINGS.tower.range ?? 0) + (t.has("bolts") ? 1 : 0);
+
+/** Why a side can not start an upgrade, or null. */
+export function researchError(game: Game, side: Side, tech: TechId): string | null {
+  const def = TECH[tech];
+  const p = game.players[side];
+  if (p.tech.has(tech)) return "Already researched";
+  for (const b of game.buildings.values()) if (b.owner === side && b.queue.some((q) => q.tech === tech)) return "Already being researched";
+  if (def.after && !p.tech.has(def.after)) return `Needs ${TECH[def.after].name} first`;
+  if (def.needs && !hasBuilding(game, side, def.needs)) return `Needs a ${BUILDINGS[def.needs].name.toLowerCase()}`;
+  return null;
+}
 
 export function createGame(seed = 1): Game {
   const { cells, amount } = generateMap(seed);
@@ -208,7 +246,7 @@ export function createGame(seed = 1): Game {
 }
 
 function newPlayer(): Player {
-  return { ore: START.ore, crystal: START.crystal, marks: new Set(), ack: 0, mined: 0, lost: 0, killed: 0 };
+  return { ore: START.ore, crystal: START.crystal, marks: new Set(), ack: 0, mined: 0, lost: 0, killed: 0, tech: new Set() };
 }
 
 export function spawnUnit(game: Game, owner: Side, type: UnitType, x: number, y: number): Unit {
@@ -218,7 +256,7 @@ export function spawnUnit(game: Game, owner: Side, type: UnitType, x: number, y:
     type,
     x,
     y,
-    hp: UNITS[type].hp,
+    hp: maxHpOf(game.players[owner].tech, type),
     orders: [],
     path: [],
     pathAt: 0,
@@ -287,7 +325,10 @@ export const walkable = (game: Pick<Game, "cells" | "blocked">, i: number) => ga
 export function supplyUsed(game: Game, side: Side) {
   let used = 0;
   for (const u of game.units.values()) if (u.owner === side) used += UNITS[u.type].supply;
-  for (const b of game.buildings.values()) if (b.owner === side && b.queue[0]?.progress) used += UNITS[b.queue[0].unit].supply;
+  for (const b of game.buildings.values()) {
+    const head = b.queue[0];
+    if (b.owner === side && head?.progress && head.unit) used += UNITS[head.unit].supply;
+  }
   return used;
 }
 
@@ -354,6 +395,7 @@ export interface Command {
   queue?: boolean;
   building?: string;
   unit?: string;
+  tech?: string;
   index?: number;
 }
 
@@ -476,6 +518,18 @@ export function command(game: Game, side: Side, cmd: Command): string | null {
       b.queue.push({ unit: type, progress: 0 });
       return null;
     }
+    case "research": {
+      const tech = cmd.tech as TechId;
+      const def = TECH[tech];
+      if (!def) return null;
+      const b = ownBuildings(game, side, cmd.buildings).find((x) => x.complete && x.type === def.building && x.queue.length < QUEUE_LIMIT);
+      if (!b) return null;
+      const error = researchError(game, side, tech) ?? costError(game.players[side], def.cost);
+      if (error) return error;
+      pay(game.players[side], def.cost);
+      b.queue.push({ tech, progress: 0 });
+      return null;
+    }
     case "cancel": {
       const b = ownBuildings(game, side, cmd.buildings)[0];
       if (!b) return null;
@@ -487,7 +541,7 @@ export function command(game: Game, side: Side, cmd: Command): string | null {
       // A queue slot by index (clicking it), else the last one (Escape).
       const index = Number.isInteger(cmd.index) && cmd.index! >= 0 && cmd.index! < b.queue.length ? cmd.index! : b.queue.length - 1;
       const [item] = index >= 0 ? b.queue.splice(index, 1) : [];
-      if (item) refund(game.players[side], UNITS[item.unit].cost);
+      if (item) refund(game.players[side], item.tech ? TECH[item.tech].cost : UNITS[item.unit!].cost);
       return null;
     }
     case "rally": {
@@ -600,7 +654,7 @@ function think(game: Game, u: Unit) {
     case "move":
       return moveOrder(game, u, order);
     case "amove": {
-      if (fightNearby(game, u, UNITS[u.type].range + ACQUIRE_EXTRA)) return;
+      if (fightNearby(game, u, rangeOf(game.players[u.owner].tech, u.type) + ACQUIRE_EXTRA)) return;
       return moveOrder(game, u, order);
     }
     case "hold":
@@ -672,7 +726,8 @@ function isStuck(u: Unit, d: number) {
 function idle(game: Game, u: Unit, hold: boolean) {
   if (u.type === "worker") return;
   const def = UNITS[u.type];
-  fightNearby(game, u, hold ? def.range : def.range + ACQUIRE_EXTRA, hold);
+  const range = rangeOf(game.players[u.owner].tech, u.type);
+  fightNearby(game, u, hold ? range : range + ACQUIRE_EXTRA, hold);
 }
 
 /** Picks up (or keeps) an enemy within `radius` and attacks it. Returns false if there's none. */
@@ -684,7 +739,7 @@ function fightNearby(game: Game, u: Unit, radius: number, hold = false): boolean
   if (!target) target = acquire(game, u.owner, u.x, u.y, radius + UNITS[u.type].radius);
   u.target = target?.id ?? 0;
   if (!target) return false;
-  if (hold && edgeDist(u, target) > UNITS[u.type].range) return false;
+  if (hold && edgeDist(u, target) > rangeOf(game.players[u.owner].tech, u.type)) return false;
   engage(game, u, target, hold);
   return true;
 }
@@ -744,14 +799,15 @@ function acquire(game: Game, side: Side, x: number, y: number, radius: number): 
 }
 
 function engage(game: Game, u: Unit, target: Target, hold = false) {
-  const def = UNITS[u.type];
+  const tech = game.players[u.owner].tech;
+  const def = { ...UNITS[u.type], range: rangeOf(tech, u.type) };
   if (edgeDist(u, target) <= def.range && (def.range < 1 || seesTarget(game, u, target))) {
     u.path = [];
     u.pathKey = "";
     u.act = 3;
     if (u.cooldown <= 0) {
       u.cooldown = ticks(def.cooldown);
-      const damage = def.damage + (isUnit(target) ? 0 : def.vsBuilding);
+      const damage = damageOf(tech, u.type) + (isUnit(target) ? 0 : def.vsBuilding);
       hit(game, u.id, u.owner, u.type, u.x, u.y, target, damage);
     }
     return;
@@ -765,20 +821,21 @@ function engage(game: Game, u: Unit, target: Target, hold = false) {
   // Moving targets get a fresh path every half second.
   const key = isUnit(target) ? `t${target.id}:${Math.floor(target.x)},${Math.floor(target.y)}` : `t${target.id}`;
   // At the end of the path but still short of range (a crowd, a corner): close in directly.
-  if (navigate(game, u, key, goal, c.x, c.y, isUnit(target))) stepToward(u, c.x, c.y);
+  if (navigate(game, u, key, goal, c.x, c.y, isUnit(target))) stepToward(game, u, c.x, c.y);
 }
 
-function stepToward(u: Unit, x: number, y: number) {
+function stepToward(game: Game, u: Unit, x: number, y: number) {
   const d = dist(u.x, u.y, x, y);
   if (d < 1e-3) return;
-  const s = Math.min(UNITS[u.type].speed * DT, d);
+  const s = Math.min(speedOf(game.players[u.owner].tech, u.type) * DT, d);
   u.vx = ((x - u.x) / d) * s;
   u.vy = ((y - u.y) / d) * s;
 }
 
 function hit(game: Game, from: number, owner: Side, kind: string, x: number, y: number, target: Target, damage: number) {
   const c = center(target);
-  target.hp -= damage;
+  // Armor takes a flat amount off every hit, but a hit always does at least 1.
+  target.hp -= isUnit(target) ? Math.max(1, damage - armorOf(game.players[target.owner].tech, target.type)) : damage;
   game.events.push({ k: "hit", from, to: target.id, x, y, tx: c.x, ty: c.y, kind, owner });
   if (game.tick - game.alertTick[target.owner] > TICK_RATE * 8) {
     game.alertTick[target.owner] = game.tick;
@@ -835,14 +892,14 @@ function reaches(u: Unit, x: number, y: number, size: number) {
 }
 
 /** At the end of its path but not quite in reach (standing diagonally, say): walk straight at the nearest point. */
-function closeIn(u: Unit, x: number, y: number, size: number) {
-  stepToward(u, Math.max(x, Math.min(u.x, x + size)), Math.max(y, Math.min(u.y, y + size)));
+function closeIn(game: Game, u: Unit, x: number, y: number, size: number) {
+  stepToward(game, u, Math.max(x, Math.min(u.x, x + size)), Math.max(y, Math.min(u.y, y + size)));
 }
 
 function gather(game: Game, u: Unit, order: Extract<Order, { k: "gather" | "return" }>) {
-  const carry = RESOURCES[u.carry || "ore"];
+  const carry = carryOf(game.players[u.owner].tech, u.carry || "ore");
   const wanted = order.k === "gather" ? order.res : u.carry;
-  if (order.k === "return" || (u.carryAmount > 0 && (u.carry !== wanted || u.carryAmount >= carry.carry))) u.phase = "back";
+  if (order.k === "return" || (u.carryAmount > 0 && (u.carry !== wanted || u.carryAmount >= carry))) u.phase = "back";
   if (u.phase === "back") {
     if (u.carryAmount === 0) {
       if (order.k === "return") {
@@ -895,7 +952,7 @@ function gather(game: Game, u: Unit, order: Extract<Order, { k: "gather" | "retu
     u.lastCell = order.cell;
     if (++u.work >= ticks(RESOURCES[res].mineSeconds)) {
       u.work = 0;
-      const take = Math.min(RESOURCES[res].carry, game.amount[order.cell]);
+      const take = Math.min(carryOf(game.players[u.owner].tech, res), game.amount[order.cell]);
       game.amount[order.cell] -= take;
       game.dirty.add(order.cell);
       if (game.amount[order.cell] <= 0) game.cells[order.cell] = FLOOR;
@@ -908,7 +965,7 @@ function gather(game: Game, u: Unit, order: Extract<Order, { k: "gather" | "retu
   u.work = 0;
   const target = order.cell;
   if (navigate(game, u, `g${target}`, (c) => touchesRect(c, cx, cy, 1), cx + 0.5, cy + 0.5, false)) {
-    closeIn(u, cx, cy, 1);
+    closeIn(game, u, cx, cy, 1);
     // Can't get there: try another cell of the same kind nearby.
     if (isStuck(u, dist(u.x, u.y, cx + 0.5, cy + 0.5))) {
       const other = pickResource(game, u, res, target, target);
@@ -990,7 +1047,7 @@ function dig(game: Game, u: Unit, cell: number, ownOrder: boolean) {
     u.path = [];
     u.pathKey = "";
     u.act = 2;
-    const power = UNITS[u.type].dig * DT;
+    const power = digOf(game.players[u.owner].tech, u.type) * DT;
     const hp = game.amount[cell] - power;
     game.amount[cell] = Math.max(0, Math.ceil(hp));
     game.dirty.add(cell);
@@ -1004,7 +1061,7 @@ function dig(game: Game, u: Unit, cell: number, ownOrder: boolean) {
     }
     return;
   }
-  if (navigate(game, u, `d${cell}`, (c) => touchesRect(c, cx, cy, 1), cx + 0.5, cy + 0.5, false)) closeIn(u, cx, cy, 1);
+  if (navigate(game, u, `d${cell}`, (c) => touchesRect(c, cx, cy, 1), cx + 0.5, cy + 0.5, false)) closeIn(game, u, cx, cy, 1);
   if (isStuck(u, dist(u.x, u.y, cx + 0.5, cy + 0.5))) {
     if (ownOrder) next(u);
     else u.digCell = -1;
@@ -1101,7 +1158,7 @@ function construct(game: Game, u: Unit, siteId: number) {
     return;
   }
   if (navigate(game, u, `b${site.id}`, (c) => touchesRect(c, site.x, site.y, size), site.x + size / 2, site.y + size / 2, false)) {
-    closeIn(u, site.x, site.y, size);
+    closeIn(game, u, site.x, site.y, size);
   }
   if (isStuck(u, distToRect(u.x, u.y, site.x, site.y, size, size))) next(u);
 }
@@ -1123,6 +1180,8 @@ function updateBuilding(game: Game, b: Building) {
   if (!b.complete) return;
   const def = BUILDINGS[b.type];
   if (def.damage && def.range) {
+    const tech = game.players[b.owner].tech;
+    const range = towerRangeOf(tech);
     if (b.cooldown > 0) b.cooldown--;
     else {
       const cx = b.x + def.size / 2;
@@ -1132,14 +1191,14 @@ function updateBuilding(game: Game, b: Building) {
       for (const e of game.units.values()) {
         if (e.owner === b.owner) continue;
         const d = distToRect(e.x, e.y, b.x, b.y, def.size, def.size) - UNITS[e.type].radius;
-        if (d <= def.range && d < bestD && lineOfSight(game.cells, cx, cy, e.x, e.y)) {
+        if (d <= range && d < bestD && lineOfSight(game.cells, cx, cy, e.x, e.y)) {
           best = e;
           bestD = d;
         }
       }
       if (best) {
         b.cooldown = ticks(def.cooldown!);
-        hit(game, b.id, b.owner, b.type, cx, cy, best, def.damage);
+        hit(game, b.id, b.owner, b.type, cx, cy, best, towerDamageOf(tech));
       }
     }
   }
@@ -1148,18 +1207,28 @@ function updateBuilding(game: Game, b: Building) {
     b.blocked = false;
     return;
   }
+  if (item.tech) {
+    if (++item.progress < researchTicks(item.tech)) return;
+    b.queue.shift();
+    const player = game.players[b.owner];
+    player.tech.add(item.tech);
+    if (item.tech === "hide") for (const u of game.units.values()) if (u.owner === b.owner && u.type === "golem") u.hp += 100;
+    game.events.push({ k: "researched", owner: b.owner, tech: item.tech });
+    return;
+  }
+  const unitType = item.unit!;
   if (item.progress === 0) {
     const free = supplyMax(game, b.owner) - supplyUsed(game, b.owner);
-    if (free < UNITS[item.unit].supply) {
+    if (free < UNITS[unitType].supply) {
       if (!b.blocked) game.events.push({ k: "error", owner: b.owner, text: "Not enough supply: build a hut" });
       b.blocked = true;
       return;
     }
   }
   b.blocked = false;
-  if (++item.progress < trainTicks(item.unit)) return;
+  if (++item.progress < trainTicks(unitType)) return;
   b.queue.shift();
-  const unit = spawnNear(game, b, item.unit);
+  const unit = spawnNear(game, b, unitType);
   game.events.push({ k: "trained", id: unit.id, owner: b.owner, kind: unit.type });
   if (b.rallyCell >= 0 && unit.type === "worker" && isResource(game.cells[b.rallyCell])) {
     give(unit, { k: "gather", cell: b.rallyCell, res: game.cells[b.rallyCell] === ORE ? "ore" : "crystal" }, false);
@@ -1252,7 +1321,7 @@ function follow(game: Game, u: Unit): boolean {
   const tx = path[u.pathAt];
   const ty = path[u.pathAt + 1];
   const d = dist(u.x, u.y, tx, ty);
-  const s = Math.min(def.speed * DT, d);
+  const s = Math.min(speedOf(game.players[u.owner].tech, u.type) * DT, d);
   u.vx = ((tx - u.x) / d) * s;
   u.vy = ((ty - u.y) / d) * s;
   return false;
